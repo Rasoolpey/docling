@@ -87,21 +87,40 @@ def _build_converter(cfg: dict[str, Any]) -> Any:
     opts.images_scale = IMAGES_SCALE
     opts.document_timeout = cfg["timeout"]
     opts.do_formula_enrichment = cfg["formulas"]
-    if cfg["formulas"] and cfg.get("formula_model", "codeformulav2") != "codeformulav2":
+    formula_model = cfg.get("formula_model", "codeformulav2")
+    formula_dtype = cfg.get("formula_dtype", "preset")
+    if cfg["formulas"] and formula_dtype != "preset":
+        from docling.datamodel.pipeline_options import CodeFormulaVlmOptions
+        from docling.datamodel.vlm_engine_options import TransformersVlmEngineOptions
+
+        # Forces the Transformers engine (no MLX) with the given dtype; the preset uses bfloat16.
+        opts.code_formula_options = CodeFormulaVlmOptions.from_preset(
+            formula_model, engine_options=TransformersVlmEngineOptions(torch_dtype=formula_dtype)
+        )
+    elif cfg["formulas"] and formula_model != "codeformulav2":
         from docling.datamodel.pipeline_options import CodeFormulaVlmOptions
 
         # granite_docling has an MLX export: the auto engine selects MLX on macOS when the device is MPS.
-        opts.code_formula_options = CodeFormulaVlmOptions.from_preset(cfg["formula_model"])
+        opts.code_formula_options = CodeFormulaVlmOptions.from_preset(formula_model)
     return DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=opts)})
 
 
 def _init_worker(cfg: dict[str, Any], barrier: Any) -> None:
     global _converter, _cfg
+    import faulthandler
+    import signal
+
+    # `kill -USR1 <worker pid>` prints the Python stack of every thread to stderr (for stuck workers).
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
     os.environ.setdefault("OMP_NUM_THREADS", str(cfg["threads"]))
     _cfg = cfg
+    t0 = time.monotonic()
     _converter = _build_converter(cfg)
     kwargs = {"page_range": (1, cfg["warmup_pages"])} if cfg["warmup_pages"] else {}
-    _converter.convert(cfg["warmup_pdf"], raises_on_error=False, **kwargs)
+    res = _converter.convert(cfg["warmup_pdf"], raises_on_error=False, **kwargs)
+    errors = "; ".join(e.error_message for e in res.errors)[:300]
+    print(f"[worker {os.getpid()}] warm-up {res.status.value} in {time.monotonic() - t0:.1f} s {errors}",
+          file=sys.stderr, flush=True)
     barrier.wait()
 
 
@@ -284,7 +303,7 @@ def cmd_run(a: argparse.Namespace) -> None:
         sys.exit(f"no PDFs in {a.papers}")
     pages = sum(t["pages"] for t in tasks)
     cfg = {"device": a.device, "table": a.table, "ocr": a.ocr, "formulas": a.formulas,
-           "formula_model": a.formula_model, "threads": a.threads,
+           "formula_model": a.formula_model, "formula_dtype": a.formula_dtype, "threads": a.threads,
            "timeout": a.timeout, "warmup_pdf": str(a.warmup or tasks[0]["pdf"]), "warmup_pages": a.warmup_pages}
     run: dict[str, Any] = {"name": a.name, **cfg, "workers": a.workers, "repeat": a.repeat, "papers": len(tasks),
                            "pages": pages, "environment": _environment(a.device),
@@ -319,8 +338,10 @@ def cmd_run(a: argparse.Namespace) -> None:
 def _summary(run: dict[str, Any]) -> dict[str, Any]:
     pages = run["pages"]
     s: dict[str, Any] = {"name": run["name"], "device": run["device"], "ocr": run["ocr"],
-                         "formulas": run["formula_model"] if run["formulas"] and "formula_model" in run
-                         else run["formulas"], "workers": run["workers"], "threads": run["threads"],
+                         "formulas": (run["formula_model"] + ("" if run.get("formula_dtype", "preset") == "preset"
+                                                             else f"/{run['formula_dtype']}"))
+                         if run["formulas"] and "formula_model" in run else run["formulas"],
+                         "workers": run["workers"], "threads": run["threads"],
                          "pages": pages, "startup_s": run.get("startup_s"), "n_repeats": len(run["repeats"])}
     if not run["repeats"]:
         return s
@@ -486,6 +507,8 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--formulas", action="store_true", help="formula enrichment (equations to LaTeX)")
     r.add_argument("--formula-model", choices=("codeformulav2", "granite_docling"), default="codeformulav2",
                    help="formula preset (granite_docling runs on MLX on Apple silicon with --device mps)")
+    r.add_argument("--formula-dtype", choices=("preset", "float32", "float16", "bfloat16"), default="preset",
+                   help="formula model dtype; not 'preset' forces the Transformers engine")
     r.add_argument("--workers", type=int, default=3)
     r.add_argument("--threads", type=int, default=4)
     r.add_argument("--repeat", type=int, default=3)
