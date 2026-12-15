@@ -125,7 +125,7 @@ Useful facts:
 - [x] Fork `docling-project/docling` to `Rasoolpey/docling`; clone to `~/Documents/docling`
       (`origin` = fork, `upstream` = docling-project).
 - [x] Branch `hw-accel-bench` for this README and the harness.
-- [ ] Set the git identity on this Mac (needed for signed-off commits, section 9).
+- [x] Set the git identity on this Mac (needed for signed-off commits, section 9).
 - [ ] Create the dev environment: `make setup` (or `uv sync`), then confirm the installed version and the line
       numbers in section 4.
 - [ ] Re-run one baseline setting from this fork to confirm it matches section 3.
@@ -178,8 +178,7 @@ Useful facts:
 - **Upstream rules** (`AGENTS.md`, `CONTRIBUTING.md`): communicate in ASD-STE100 Simplified Technical English;
   typed public APIs, Python 3.10+; focused tests; `make validate` before finishing. A DCO check runs on pull
   requests (`.github/workflows/dco-advisor.yml`), so **sign off every commit: `git commit -s`**.
-- **Git identity:** not configured on the Mac as of 2026-12-15 (commits fall back to
-  `Rasool <rasool@Rasools-Mac-Mini.local>`). Set it before the first commit in this fork.
+- **Git identity** (global, set 2026-12-15): `Rasoolpey <rasool.peykarporsan@gmail.com>`.
 - **No public GitHub actions without asking the owner:** issues, pull requests, comments, pushes of new
   branches.
 - **Disk space:** keep the Mac lean. Delete local benchmark outputs after the results are recorded here.
