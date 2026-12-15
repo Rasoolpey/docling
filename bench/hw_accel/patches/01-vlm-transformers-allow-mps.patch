@@ -1,0 +1,12 @@
+diff --git a/docling/models/inference_engines/vlm/transformers_engine.py b/docling/models/inference_engines/vlm/transformers_engine.py
+index 1a598496..d4f0b1cb 100644
+--- a/docling/models/inference_engines/vlm/transformers_engine.py
++++ b/docling/models/inference_engines/vlm/transformers_engine.py
+@@ -198,6 +198,7 @@ class TransformersVlmEngine(BaseVlmEngine, HuggingFaceModelDownloadMixin):
+             AcceleratorDevice.CPU,
+             AcceleratorDevice.CUDA,
+             AcceleratorDevice.XPU,
++            AcceleratorDevice.MPS,  # hw-accel-bench: formulas on Apple silicon (bench/hw_accel/README.md)
+         ]
+         self.device = decide_device(
+             self.options.device or self.accelerator_options.device,

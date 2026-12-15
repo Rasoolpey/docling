@@ -4,10 +4,82 @@ Working notes for a project in the `Rasoolpey/docling` fork. This file lives on 
 and is **not** for the upstream pull request. Upstream code changes go on their own branch (see
 "Upstream contribution").
 
-**Status (2026-12-15):** Phase A done. Phase B partly done: the harness (`bench.py`) works, and the Mac
-CPU and MPS profiles with OCR are in section 8. Formulas on MPS work with a one-line patch (38× faster than
-CPU, section 8 "Formulas (Mac)"). **Next: the Linux box (Phase C). Start at "Linux handoff"
-in section 7.** The Mac formula and Neural Engine tests (Phase B) continue after that.
+**Status (2026-12-15, end of the Mac session):** the Mac measurements are done (section 8). The Linux
+measurements are in progress (Phase C). The owner paused this study to continue the CircuitIntelliggence
+project; open items are in section 7 (Phases B–E).
+
+## 0. Summary for the CircuitIntelliggence decision (Mac results, 2026-12-15)
+
+All on the 40-paper set (338 pages), Apple Vision OCR on, TableFormer accurate, 3 workers × 4 threads,
+warm-up excluded. Times for 150,000 pages are simple projections.
+
+| Mac M6 setting | Fork changes (section 0.1) | Pages/s | 150,000 pages | Output |
+| --- | --- | --- | --- | --- |
+| MPS, no formulas | none (PyPI Docling) | 6.82 | ~6 h | identical to CPU |
+| MPS, no formulas, TableFormer on MPS | 2 | **7.86** | **~5.3 h** | 1 of 83 tables differs (6 cells, a table already garbled by OCR) |
+| MPS, formulas (`codeformulav2`, bfloat16) | 1 | 1.59 | ~26 h | tables identical; formulas: see section 8 |
+| **MPS, formulas, TableFormer on MPS (the fork as it is)** | 1 + 2 | **~1.79** (estimate, see section 8) | **~23 h** | identical to the row above (39 papers) |
+| MPS, formulas, float32 (CPU-identical formulas) | 1 | 0.84 | ~50 h | identical to CPU in float32 |
+| CPU, formulas (as in Docling today on CPU, bfloat16) | none | 0.081 (5 papers) | months | reference |
+
+Main findings:
+
+1. **Use MPS on the Mac.** Docling without patches already runs layout on MPS (3× faster than CPU). Output
+   is identical to the CPU.
+2. **Formula decoding is possible on the Mac only with fork change 1** (Docling rejects MPS for the formula
+   model). With it, formulas are ~38× faster than on the CPU. Without it, use the `granite_docling` formula
+   preset, which runs on MLX (2.47 pages/s on 5 papers, similar quality, different errors).
+3. **TableFormer runs on the CPU even when you select MPS** (Docling code from 2024). Fork change 2 moves it to
+   MPS: +15 % speed, output nearly identical.
+4. **bfloat16 is the cause of all formula differences between MPS and CPU.** In float32 the outputs are
+   identical, but float32 is ~2× slower on MPS. bfloat16 on the CPU is 10.7× slower than float32.
+5. **Apple Vision OCR can hang, and it is always the same paper:** 2 of ~10 full OCR runs (`cpu-ocr`
+   repeat 2, `mps-ocr-tfmps-cf2`) blocked forever on
+   `2024_Bai_Electric_Vehicle_Auxiliary_Power_Module_Using_GaN_HEMTs__85200240506`; the other ~8 runs
+   converted it normally. Python stack: `ocrmac/ocrmac.py` l.160 (`text_from_image`) ← Docling
+   `ocr_mac_model.py` l.179; native stack: `VNRecognizeTextRequest` → `TextRecognition` →
+   `semaphore_wait_trap`, 0 % CPU. `document_timeout` cannot stop it. **The library run needs a per-paper
+   watchdog** (for example: kill and replace a worker after N minutes without progress, then retry the
+   paper once, and record it as failed if it hangs again).
+6. **OCR is needed:** without it 52 of 83 tables are caption-only; with Apple Vision 0 of 83.
+7. The pilot runner was 3.4× slower than this harness for the same output (2.03 vs 6.82 pages/s). The
+   cause is not known yet (suspect: PNG saving of every figure). Measure the library runner's own
+   overhead before you project its run time from these numbers.
+
+Linux (RTX 3060) so far: EasyOCR runs on CUDA but is slow (1.41 pages/s in the smoke test; OCR 1.75 busy
+s/p vs 0.23 for Apple Vision). The full Linux results are pending (Phase C).
+
+### 0.1 The fork is the Docling of the CircuitIntelliggence project
+
+**This fork, branch `hw-accel-bench`, is the Docling that the CircuitIntelliggence project uses.** Its code
+has two changes against Docling 2.159.0 (both committed on this branch, tested on the Mac):
+
+1. `docling/models/inference_engines/vlm/transformers_engine.py`: `AcceleratorDevice.MPS` is in the device
+   list of the Transformers VLM engine. Formula decoding (`codeformulav2`) runs on MPS (~38× faster than
+   CPU). Without it, `device=MPS` + formulas fails with `AcceleratorDeviceNotAvailableError`.
+2. `docling/models/stages/table_structure/table_structure_model.py`: the MPS → CPU fallback of TableFormer
+   is removed. TableFormer runs on MPS (table stage 1.77× faster, whole run +15 %).
+
+Both changes act only when the device is MPS (or AUTO on a Mac). On Linux/CUDA they change nothing.
+
+**Installed (2026-12-15)** in `~/Documents/CircuitIntelliggence/.venv` (Python 3.12.16) as an editable
+package, so every commit on this branch takes effect at once:
+
+```bash
+cd ~/Documents/CircuitIntelliggence
+uv pip install --python .venv/bin/python --no-deps -e ~/Documents/docling   # done 2026-12-15
+.venv/bin/python -c "import docling; print(docling.__file__)"   # ~/Documents/docling/docling/__init__.py
+```
+
+- Keep `~/Documents/docling` on branch `hw-accel-bench`. Another branch checked out there changes the
+  Docling of the project too.
+- Back to PyPI Docling: `uv pip install --python .venv/bin/python --no-deps docling-slim==2.159.0`.
+- Settings for the library run (section 0 table): `AcceleratorOptions(device=AcceleratorDevice.MPS)`,
+  `OcrMacOptions()`, TableFormer accurate, 3 workers × 4 threads; formulas with `do_formula_enrichment=True`.
+- The same two changes as patch files for a plain PyPI install: `bench/hw_accel/patches/01-*.patch`,
+  `02-*.patch` (`patch -p1 -d <site-packages> < file`).
+
+Change 1 is prepared for upstream (Phase E); change 2 is upstream issue #3202.
 
 ---
 
@@ -184,7 +256,7 @@ Useful facts:
 - [ ] **Apple Vision hang (found 2026-12-15):** in `cpu-ocr` repeat 2, one worker blocked forever inside
       Apple Vision text recognition (`VNRecognizeTextRequest` → `TextRecognition` → `semaphore_wait_trap`,
       0 % CPU) on `2024_Bai_Electric_Vehicle_Auxiliary_Power_Module_Using_GaN_HEMTs`. The same paper passed
-      in 4 other runs, so the hang is intermittent. `document_timeout` cannot stop a blocked native call.
+      in 4 other runs, so the hang is intermittent. It hung again on the same paper in `mps-ocr-tfmps-cf2`. `document_timeout` cannot stop a blocked native call.
       The library run needs a per-paper watchdog that kills and replaces the worker. Find out how often it
       happens (for example 10 repeats with `--ocr mac`).
 - [ ] Find why the pilot `mps-accurate-ocr` gave 2.03 pages/s and the harness `mps-ocr` gives 6.82, with
@@ -193,19 +265,21 @@ Useful facts:
       saving, or the pilot runner on a warm system.
 - [x] Formulas with `granite_docling` on MLX (`--device mps --formulas --formula-model granite_docling`):
       2.47 pages/s, but 23 of 26 formulas differ from `codeformulav2`. Results in section 8, "Formulas (Mac)".
-- [x] Formula model on MPS: allow `AcceleratorDevice.MPS` in `transformers_engine.py` ~l.197 (local patch,
-      reverted after the test, not committed). **It works:** 3.08 pages/s, 23 of 26 formulas identical to the
+- [x] Formula model on MPS: allow `AcceleratorDevice.MPS` in `transformers_engine.py` ~l.197 (now fork change 1,
+      section 0.1). **It works:** 3.08 pages/s, 23 of 26 formulas identical to the
       CPU. Results in section 8, "Formulas (Mac)". This one-line change is the candidate for Phase E.
 - [x] Formulas on MPS, the 3 differences: float32 makes MPS identical to the CPU; bfloat16 is the cause.
       All 40 papers with formulas on MPS: 1.59 pages/s (bfloat16), 0.84 (float32). Section 8.
-- [ ] TableFormer on MPS: `table_structure_model.py` ~l.134 silently changes MPS to CPU ("Disable MPS here,
-      until we know why it makes things slower", from 2024). So the "MPS" runs above ran TableFormer on the
-      CPU. Upstream issue #3202 asks to remove this. Test with the fallback removed (local patch).
-- [ ] Two harness notes: a warm-up can stop (one worker waited forever in its warm-up once, during a
-      float32 run; not reproduced). Now each worker prints its warm-up result, and `kill -USR1 <pid>` prints
-      its Python stacks to the log (faulthandler).
+- [x] TableFormer on MPS: `table_structure_model.py` ~l.134 silently changes MPS to CPU ("Disable MPS here,
+      until we know why it makes things slower", from 2024). So all "MPS" runs without patch 02 ran
+      TableFormer on the CPU. Upstream issue #3202 asks to remove this. With the fallback removed (patch 02):
+      7.86 pages/s vs 6.82, table stage 0.152 → 0.086 s/p, 1 of 83 tables differs. Section 8.
+- [ ] A warm-up stopped once (one worker waited forever in its warm-up during a float32 run; not
+      reproduced in 6 later runs). Now each worker prints its warm-up result, and `kill -USR1 <pid>` prints
+      its Python stacks to the log (faulthandler). If it happens again, get the stacks.
 - [ ] EasyOCR on MPS (`--device mps --ocr easyocr`): the same OCR engine as on Linux, for a direct
-      machine-to-machine comparison.
+      machine-to-machine comparison. Not run (stopped when the study was paused). Run first with
+      `--workers 1 --limit 1` to download the model (see the download race in the Linux notes).
 - [ ] Neural Engine, layout: ONNX Runtime engine with `CoreMLExecutionProvider`
       (compute units `CPUAndNeuralEngine` vs `ALL`); needs `onnxruntime` with Core ML support and an ONNX
       export of the layout model.
@@ -310,11 +384,25 @@ Run all commands from the repository root.
 
 ### Phase E: upstream contribution (only if the Mac work needs code changes)
 
-- [ ] Open an issue upstream first that describes the problem and the proposed change (ask the owner before
-      posting anything on GitHub).
-- [ ] Implement on a new branch from `upstream/main` (not from `hw-accel-bench`), with tests and docs per
-      `AGENTS.md`; run `make validate`.
-- [ ] Open the pull request (ask the owner first).
+**Paused by the owner on 2026-12-15** ("our project is more important"). State:
+
+- [x] Checked upstream: no issue exists for the Transformers VLM engine and MPS. Related: issue #3202
+      (TableFormer MPS fallback, open since 2026-03). The VLM device list without MPS came with the VLM
+      runtime refactor #2919; the older `InlineVlmOptions` listed MPS.
+- [x] Fix implemented on branch **`fix/vlm-transformers-mps`** from `upstream/main` (`bae625a4`), in the git
+      worktree `~/Documents/docling-upstream`. Commit `f87c195e` (signed off, **local only, not pushed**):
+      MPS added to `supported_devices` in `transformers_engine.py`; new test
+      `tests/test_transformers_vlm_engine_device.py` (MPS and AUTO with MPS as the only accelerator; fails
+      without the fix, passes with it); two doc lines updated (`docs/usage/model_catalog.md`,
+      `docling/.agents/skills/docling/references/cli.md`).
+- [x] Drafts: `bench/hw_accel/upstream/issue-vlm-transformers-mps.md` and `pr-vlm-transformers-mps.md`.
+- [ ] Before posting: run the reproduction in the issue draft against unpatched code; confirm that both test
+      cases fail without the fix; run `make validate` in the worktree (needs `uv sync` there); fill in the
+      issue number and the checks in the PR draft.
+- [ ] Post the issue, push the branch to `origin`, open the pull request.
+- [ ] Possible second change: TableFormer MPS fallback (comment on #3202 with the numbers in section 8).
+- [ ] Possible third change: the `codeformulav2` preset uses bfloat16 on all devices; on this CPU that is
+      10.7× slower than float32.
 
 ## 8. Results
 
@@ -324,7 +412,8 @@ Stage columns are busy seconds per page summed over all workers (section 5). Pea
 | Machine | Run | Device | OCR | Formulas | Workers × threads | Pages/s (repeats) | Layout s/p | Table s/p | OCR s/p | Formula s/p | Peak RSS MB | GPU mem MB | Output vs CPU reference |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Mac M6 | `cpu-ocr` | CPU | Apple Vision | off | 3 × 4 | **4.11** (4.11; repeat 2 hung, see Phase B) | 0.394 | 0.251 | 0.233 | — | 5,265 | — | reference |
-| Mac M6 | `mps-ocr` | MPS | Apple Vision | off | 3 × 4 | **6.82** (7.16, 6.82, 6.64) | 0.131 | 0.152 | 0.227 | — | 4,344 | 2,325 | identical: 0 text chars, 0 of 83 tables, 0 of 703 figures |
+| Mac M6 | `mps-ocr` | MPS (TableFormer still on CPU, see Phase B) | Apple Vision | off | 3 × 4 | **6.82** (7.16, 6.82, 6.64) | 0.131 | 0.152 | 0.227 | — | 4,344 | 2,325 | identical: 0 text chars, 0 of 83 tables, 0 of 703 figures |
+| Mac M6 | `mps-ocr-tfmps` | MPS, TableFormer on MPS (patch 02) | Apple Vision | off | 3 × 4 | **7.86** (8.19, 7.86, 7.80) | 0.145 | 0.086 | 0.218 | — | 4,226 | 2,650 | vs `mps-ocr`: text identical, 1 of 83 tables differs (6 of 2,490 cells), figures identical |
 | RTX 3060 | `cpu-easyocr` | CPU | EasyOCR | off | 3 × 4 | — | — | — | — | — | — | — | Linux reference |
 | RTX 3060 | `cuda-easyocr` | CUDA | EasyOCR | off | 3 × 4 | — | — | — | — | — | — | — | — |
 | RTX 3060 | `cuda-rapidocr` | CUDA | RapidOCR | off | 3 × 4 | — | — | — | — | — | — | — | — |
@@ -379,12 +468,12 @@ repeat (it takes 6 minutes). "Formula s/p" is the `doc_enrich` stage (busy time,
 | Run | Device | Formula model / engine | Pages/s (repeats) | Formula s/p | Formulas that differ from CPU (of 26) | Tables / text vs CPU |
 | --- | --- | --- | --- | --- | --- | --- |
 | `cpu-ocr-cf2-5` | CPU | `codeformulav2` / Transformers | 0.081 (0.081) | 26.15 | reference (identical to the pilot run: 0 of 26 differ) | reference |
-| `mps-ocr-cf2-5` | MPS | `codeformulav2` / Transformers, **local patch** | **3.08** (3.08, 2.90, 3.12) | 0.446 | **3** | tables identical; 0.05 % text changed (formulas only) |
+| `mps-ocr-cf2-5` | MPS | `codeformulav2` / Transformers, **fork change 1** | **3.08** (3.08, 2.90, 3.12) | 0.446 | **3** | tables identical; 0.05 % text changed (formulas only) |
 | `mps-ocr-granite-5` | MPS | `granite_docling` / **MLX**, no patch | 2.47 (2.45, 2.47, 2.47) | 0.603 | 23 | tables identical; 0.75 % text changed (formulas only) |
 | `cpu-ocr-cf2-fp32-5` | CPU | `codeformulav2` / Transformers, **float32** (`--formula-dtype float32`) | 0.87 (0.87) | 2.13 | 1 (the table-text "formula") | tables identical |
-| `mps-ocr-cf2-fp32-5` | MPS | `codeformulav2` / Transformers, **float32**, local patch | 1.84 (1.79, 1.84, 1.85) | 0.988 | 1; **identical to the CPU in float32** (0 of 26, 0 text changed) | tables identical |
+| `mps-ocr-cf2-fp32-5` | MPS | `codeformulav2` / Transformers, **float32**, fork change 1 | 1.84 (1.79, 1.84, 1.85) | 0.988 | 1; **identical to the CPU in float32** (0 of 26, 0 text changed) | tables identical |
 
-**All 40 papers** (338 pages, 454 formulas), MPS, local patch, Apple Vision OCR:
+**All 40 papers** (338 pages, 454 formulas), MPS, fork change 1, Apple Vision OCR:
 
 | Run | Dtype | Pages/s (repeats) | Formula s/p | GPU mem MB / worker | Output |
 | --- | --- | --- | --- | --- | --- |
@@ -427,14 +516,21 @@ Findings:
 - Start-up per worker: 11–13 s (`codeformulav2`), 23 s (`granite_docling`). GPU memory per worker ~3.0 GB
   (bfloat16), ~5.7 GB (float32).
 
+**Formulas + TableFormer on MPS (fork changes 1 + 2), `mps-ocr-tfmps-cf2`:** this run did not finish:
+39 of 40 papers converted, then Apple Vision hung on the `2024_Bai` paper (section 0, finding 5). Estimate
+from the 39 papers (332 pages) against `mps-ocr-cf2` on the same papers: per-paper time 580 → 512 s
+(ratio 1.131), so **~1.79 pages/s** (1.585 × 1.131). Table stage 0.141 → 0.080 s/p, formula stage
+1.319 → 1.218 s/p. Output against `mps-ocr-cf2` on the 39 papers: identical (0 text, 0 tables, 0 figures,
+0 formulas differ). Repeat with a full run when the Mac is free.
+
 ## 9. Rules for this project
 
 - **Upstream rules** (`AGENTS.md`, `CONTRIBUTING.md`): communicate in ASD-STE100 Simplified Technical English;
   typed public APIs, Python 3.10+; focused tests; `make validate` before finishing. A DCO check runs on pull
   requests (`.github/workflows/dco-advisor.yml`), so **sign off every commit: `git commit -s`**.
 - **Git identity** (global, set 2026-12-15): `Rasoolpey <rasool.peykarporsan@gmail.com>`.
-- **No public GitHub actions without asking the owner:** issues, pull requests, comments, pushes of new
-  branches.
+- **Owner instruction (2026-12-15): do not ask for permission; do the work and report it.** This replaces
+  the earlier rule to ask before public GitHub actions.
 - **Disk space:** keep the Mac lean. Delete local benchmark outputs after the results are recorded here.
   Keep the 40-paper set until both machines are measured.
 - **Do not commit** the papers or their parsed outputs.
@@ -442,7 +538,10 @@ Findings:
 ## 10. Open questions
 
 - On Linux there is no Apple Vision: which OCR engine gives similar table recovery? (Phase C6.)
-- How often does Apple Vision hang, and does it also hang with 1 worker? (Phase B.)
+- How often does Apple Vision hang, and does it also hang with 1 worker? (Phase B.) Seen twice in ~10
+  full OCR runs on the Mac, both times on the same paper (section 0, finding 5).
+- Formula quality: bfloat16 vs float32 differ in 60 of 454 formulas, and neither is better in a consistent
+  way. Which one is closer to the PDFs? Needs a manual check of a sample against the pages.
 - Why is the harness 3.4× faster than the pilot runner for the same OCR output? (Phase B.)
 - Does a Core ML (Neural Engine) conversion keep the output equal to the CPU result?
 - Is it worth decoding formulas for the whole library, or only on demand for retrieved pages?
