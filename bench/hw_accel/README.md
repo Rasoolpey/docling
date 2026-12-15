@@ -111,7 +111,8 @@ Useful facts:
 
 - **Papers:** `~/Documents/CircuitIntelliggence/RAG Documents/pilot/papers/` (40 PDFs, 338 pages, 153 MB),
   sampled by year and size with seed 20261215. All have a text layer. Do **not** commit them anywhere
-  (publishers' copyright). Copy them to the Linux box for its runs.
+  (publishers' copyright). Source: the owner's Google Drive library `KB01/KB03-literature/papers/` (same
+  files, checked with `rclone check`). The file names are in `bench/hw_accel/papers.txt` (C3).
 - **Reference outputs:** `~/Documents/CircuitIntelliggence/RAG Documents/pilot/out/<run name>/<paper>/` for
   the runs in section 3 (`document.md`, `sections.jsonl`, `tables.jsonl`, `figures.jsonl`, `meta.json`).
   Use `cpu-accurate` and `mps-accurate-ocr` as the CPU and OCR reference.
@@ -237,19 +238,31 @@ Run all commands from the repository root.
 
       If `torch.cuda.is_available()` is `False`, compare the driver's CUDA version in `nvidia-smi` with
       `torch.version.cuda`; the driver must support that CUDA version.
-- [ ] **C3. Test data.** On the Mac, `~/Documents/hw_bench_transfer.tar` (157 MB, sha256 starts `81d4bd68112d0e28`) has the 40 papers
-      (`papers/`), the Mac reference runs `out/cpu-ocr` and `out/mps-ocr`, and the pilot formula reference
-      `out/pilot-cpu-ocr-formulas-5`. Copy it to Linux (`scp`, `rsync`, or a USB drive), then:
+- [ ] **C3. Test data, from the owner's Google Drive** (both items checked 2026-12-15):
+      - **Papers:** the 40 pilot papers are in the paper library `KB01/KB03-literature/papers/`
+        (Drive folder ID of `KB01`: `1itMrPFc1nl7GFRhcBoStW3Waeerr53Xc`, ~5,055 PDFs). Their file names are in
+        `bench/hw_accel/papers.txt`. `rclone check` found 0 differences between the Mac copies and the Drive
+        files. Download only these 40 files, not the whole folder.
+      - **Mac reference outputs:** `My Drive/hw-accel-bench/hw_bench_refs.tar` (7.5 MB, sha256 starts
+        `1561696d8fc1ea97`). It has `out/cpu-ocr`, `out/mps-ocr` (with `_run.json`, so `report` also shows the
+        Mac rows) and the pilot formula reference `out/pilot-cpu-ocr-formulas-5`.
+
+      With `rclone` and a Google Drive remote called `gdrive` (create it with `rclone config`):
 
       ```bash
-      mkdir -p ~/hw_bench && tar -xf hw_bench_transfer.tar -C ~/hw_bench
-      mkdir -p bench/hw_accel/out && cp -r ~/hw_bench/out/* bench/hw_accel/out/
+      mkdir -p ~/hw_bench/papers
+      rclone copy gdrive:KB03-literature/papers ~/hw_bench/papers \
+          --drive-root-folder-id 1itMrPFc1nl7GFRhcBoStW3Waeerr53Xc --files-from bench/hw_accel/papers.txt
+      rclone copy gdrive:hw-accel-bench/hw_bench_refs.tar ~/hw_bench/
+      sha256sum ~/hw_bench/hw_bench_refs.tar | cut -c1-16   # 1561696d8fc1ea97
+      mkdir -p bench/hw_accel/out && tar -xf ~/hw_bench/hw_bench_refs.tar -C bench/hw_accel
       export HW_BENCH_PAPERS=~/hw_bench/papers
       ls $HW_BENCH_PAPERS | wc -l   # 40
       ```
 
-      Do not commit the papers or the outputs (`bench/hw_accel/out/` is git-ignored). After the copy, delete
-      the tar file on the Mac.
+      Without `rclone`, download the same files in the browser (or another Drive client) to the same folders.
+      Do not commit the papers or the outputs (`bench/hw_accel/out/` is git-ignored). Use only `rclone copy`,
+      never `rclone sync`, on the Drive library.
 - [ ] **C4. Smoke test:** `.venv/bin/python bench/hw_accel/bench.py run --name smoke --device cuda --ocr easyocr
       --limit 3 --repeat 1 --verbose`, then delete `bench/hw_accel/out/smoke`. The first run downloads the
       models (to `~/.cache/huggingface` and the EasyOCR / RapidOCR model folders).
