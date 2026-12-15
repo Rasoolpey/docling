@@ -352,8 +352,9 @@ def _print_summary(rows: list[dict[str, Any]]) -> None:
 
 
 def cmd_report(a: argparse.Namespace) -> None:
-    rows = [_summary(json.loads(p.read_text(encoding="utf-8"))) for p in sorted(a.out.glob("*/_run.json"))]
-    _print_summary(rows)
+    runs = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(a.out.glob("*/_run.json"))]
+    # Pilot runner folders (copied in for `compare`) have no "repeats": skip them.
+    _print_summary([_summary(r) for r in runs if "repeats" in r])
 
 
 # ---------------------------------------------------------------- output check

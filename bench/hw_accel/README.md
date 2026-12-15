@@ -321,7 +321,34 @@ Stage columns are busy seconds per page summed over all workers (section 5). Pea
 | RTX 3060 | `cuda-rapidocr` | CUDA | RapidOCR | off | 3 × 4 | — | — | — | — | — | — | — | — |
 
 Mac M6 environment: macOS 27.2.1, Apple M6, 12 CPU cores, 34 GB, Python 3.12.16, PyTorch 2.15.0,
-Docling code `180f9de7` (`v2.159.0-4`). Linux environment: to be recorded (Phase C1).
+Docling code `180f9de7` (`v2.159.0-4`). Linux environment (recorded 2026-12-15): Ubuntu 26.04.1 LTS, kernel
+7.0.0-48-generic, Intel Core i7-13700 (16 cores, 24 threads), 31 GB RAM, NVIDIA GeForce RTX 3060 12 GB (desktop
+model), driver 580.196.07, driver CUDA 13.0. The desktop (GNOME remote desktop, browsers) uses ~1.9 GB VRAM
+before any run, so ~10 GB is free for Docling. Free disk before setup: 7.7 GB of 468 GB. Clone at
+`~/Documents/docling`, Docling code `v2.159.0-8-g68998237` (no diff to `180f9de7` in `docling/`).
+Dev environment (`make setup`, `uv` 0.13.15): `.venv` 7.3 GB, **Python 3.14.4** (the system Python: the
+repository has no `.python-version`, and this box has only 3.14 and 3.11), **PyTorch 2.15.0+cu132** (CUDA
+runtime 13.2, `cuda.is_available()` True), Transformers 5.24.1, ONNX Runtime GPU 1.32.0 (providers:
+`TensorrtExecutionProvider`, `CUDAExecutionProvider`, `CPUExecutionProvider`), EasyOCR 1.7.2, RapidOCR 3.10.0,
+`tesserocr` 2.13.0 (built with no extra system packages), `docling-ibm-models` 4.0.5, `docling-core` 2.109.0.
+With Python 3.14, `uv.lock` resolves the same PyTorch as on the Mac (2.15.0); the PyTorch 2.13.0 of the C2 note
+applies only to Python 3.12 on Linux. **Decision (owner, 2026-12-15): keep Python 3.14 on Linux.** The same
+PyTorch on both machines matters more than the same Python, and the work runs in PyTorch and the OCR engines.
+
+Linux setup notes (2026-12-15):
+
+- Test data came from Drive with `rclone` 1.76.1 (installed to `~/.local/bin`, remote `gdrive`, scope
+  `drive.readonly`). 40 of 40 papers, refs tar sha256 `1561696d8fc1ea97`: correct. The tar from the Mac adds
+  `._*` AppleDouble files and `LIBARCHIVE.xattr` warnings on GNU tar: delete with `find bench/hw_accel/out -name '._*' -delete`.
+- `bench.py report` failed on the pilot folder (`_run.json` from the pilot runner has no `repeats`). Fixed:
+  `report` now skips such folders.
+- **EasyOCR model download race:** on the first run, the 3 workers download the EasyOCR models at the same time
+  into the same `~/.EasyOCR/model/temp.zip`, and 2 workers fail the warm-up (`FileNotFoundError`). Their models
+  then load inside the timed part. Do one run with `--workers 1 --limit 1` first on a new machine.
+- **EasyOCR is on the GPU, and it is slow:** test image 0.65 s on CUDA vs 4.3 s on CPU (6.6×). Smoke test
+  (3 papers, 20 pages, 2 repeats, CUDA): 1.41 pages/s, OCR 1.75 s/p busy (Apple Vision on the Mac: 0.23 s/p).
+- `cpu-easyocr` runs with `--repeat 1` (CPU EasyOCR takes ~1 h for the 40 papers). It is the output reference
+  for `cuda-easyocr`; its speed is only indicative.
 
 Findings (Mac, 2026-12-15):
 
