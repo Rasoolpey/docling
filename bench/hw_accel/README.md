@@ -4,8 +4,9 @@ Working notes for a project in the `Rasoolpey/docling` fork. This file lives on 
 and is **not** for the upstream pull request. Upstream code changes go on their own branch (see
 "Upstream contribution").
 
-**Status (2026-12-15):** Phase A done. The dev environment works, and the `mps-accurate` baseline from this
-fork matches the pilot (section 3). Next: Phase B harness. The Linux box access details are still open.
+**Status (2026-12-15):** Phase A done. Phase B partly done: the harness (`bench.py`) works, and the Mac
+CPU and MPS profiles with OCR are in section 8. **Next: the Linux box (Phase C). Start at "Linux handoff"
+in section 7.** The Mac formula and Neural Engine tests (Phase B) continue after that.
 
 ---
 
@@ -88,13 +89,19 @@ again after you merge a newer `upstream/main`.
 | Layout detection | object-detection model; engines in `docling/models/inference_engines/object_detection/` (`transformers_engine.py`, `onnxruntime_engine.py`) | PyTorch: CPU/CUDA/MPS. ONNX Runtime engine: providers come from options (`_resolve_providers`, ~l.139); its device check lists CPU and CUDA (~l.147) | ONNX Runtime `CoreMLExecutionProvider` (can target CPU+Neural Engine). Untested |
 | Table structure | TableFormer (PyTorch) | CPU/CUDA/MPS (MPS works, measured above) | Convert to Core ML with `coremltools`. Untested, harder |
 | OCR | `OcrMacOptions` (Apple Vision via `ocrmac`) on the Mac; on Linux e.g. EasyOCR (CUDA), RapidOCR, Tesseract | Apple Vision picks its own compute unit (likely the Neural Engine) | Already Apple's own framework |
-| Formula decoding | CodeFormula VLM, `docling/models/stages/code_formula/code_formula_model.py` (~l.105) and VLM engine `docling/models/inference_engines/vlm/transformers_engine.py` (~l.197) | **Hard-coded `[CPU, CUDA, XPU]` in both places, no MPS** | Core ML conversion, or MLX on the GPU |
+| Formula decoding | `CodeFormulaVlmModel` (`docling/models/stages/code_formula/code_formula_vlm_model.py`), default preset `codeformulav2` (`docling-project/CodeFormulaV2`, bfloat16), run by the VLM engine `docling/models/inference_engines/vlm/transformers_engine.py` (~l.197) | **Hard-coded `[CPU, CUDA, XPU]` in `transformers_engine.py`, no MPS.** (The legacy `code_formula_model.py` ~l.105 has the same list, but the standard pipeline does not use it; only the model downloader does.) | Core ML conversion, or MLX on the GPU |
 
 Useful facts:
 
 - `docling/models/inference_engines/vlm/auto_inline_engine.py` already selects **MLX** (`mlx_vlm`) on
   macOS + MPS **if the model spec has an explicit MLX export** (`has_explicit_engine_export(VlmEngineType.MLX)`).
-  CodeFormula has no MLX export, so it falls back to the Transformers engine, which rejects MPS.
+  `codeformulav2` has no MLX export, so it falls back to the Transformers engine, which rejects MPS.
+- **A second formula preset exists: `granite_docling`** (`CodeFormulaVlmOptions.from_preset("granite_docling")`,
+  `ibm-granite/granite-docling-258M`). It **has** an MLX export (`granite-docling-258M-mlx`), so on the Mac
+  with `--device mps` it runs on MLX with no code change. The harness option is
+  `--formulas --formula-model granite_docling`. Output quality against `codeformulav2` is not known yet.
+- OCR engines and the device: EasyOCR uses the GPU when the device is CUDA or MPS. RapidOCR (ONNX Runtime
+  backend) uses CUDA when the device is CUDA (needs `onnxruntime-gpu`, which the Linux extras install).
 - Upstream already did MLX work before: `.plans/completed/mlx-audio-asr.md`. Read it for the pattern they
   accepted.
 - Per-stage timing: `docling.datamodel.settings.settings.debug.profile_pipeline_timings = True`
@@ -108,11 +115,31 @@ Useful facts:
 - **Reference outputs:** `~/Documents/CircuitIntelliggence/RAG Documents/pilot/out/<run name>/<paper>/` for
   the runs in section 3 (`document.md`, `sections.jsonl`, `tables.jsonl`, `figures.jsonl`, `meta.json`).
   Use `cpu-accurate` and `mps-accurate-ocr` as the CPU and OCR reference.
-- **Runner:** `~/Documents/CircuitIntelliggence/knowledge/tools/kb03_parse_pilot.py`
-  (`run --name --device cpu|mps --table accurate|fast --workers --threads --ocr --formulas --limit`, and
-  `report`). It reuses `kb01_extract.convert_one`. For this project, write a new harness in
-  `bench/hw_accel/` that adds per-stage timing and the CUDA / Core ML / MLX options; keep the same output
-  layout so the outputs compare directly.
+- **Pilot runner:** `~/Documents/CircuitIntelliggence/knowledge/tools/kb03_parse_pilot.py`. Not used any
+  more; the harness below replaces it.
+- **Harness: `bench/hw_accel/bench.py`** (this branch). Self-contained: it does not need the
+  CircuitIntelliggence repo, so it also runs on Linux. Run it with the dev environment's Python:
+
+  ```bash
+  .venv/bin/python bench/hw_accel/bench.py run --name mps-ocr --device mps --ocr mac   # 3 repeats by default
+  .venv/bin/python bench/hw_accel/bench.py report                                     # median table of all runs
+  .venv/bin/python bench/hw_accel/bench.py compare cpu-ocr mps-ocr                     # output check
+  ```
+
+  - `run` options: `--device cpu|mps|cuda`, `--ocr none|mac|easyocr|rapidocr|tesseract`, `--formulas`,
+    `--formula-model codeformulav2|granite_docling`, `--table accurate|fast`, `--workers 3`, `--threads 4`,
+    `--repeat 3`, `--limit N`, `--papers DIR` (or env `HW_BENCH_PAPERS`), `--warmup-pages N`, `--verbose`.
+  - Each worker loads the models and converts the first paper (warm-up). A barrier then starts the timer.
+    The pool stays warm for all repeats.
+  - Output: `bench/hw_accel/out/<run>/` (git-ignored). `_run.json` has the config, the environment versions,
+    the start-up time, and per repeat the wall time and per paper the stage timings, peak RSS, and MPS/CUDA
+    memory. Per paper: `document.md`, `sections.jsonl`, `tables.jsonl`, `figures.jsonl`, `meta.json`, the same
+    layout as the pilot, so `compare` also accepts a pilot run folder as a path. Figure PNGs are not saved.
+  - Stage times are **busy time summed over all workers** (the stages run in parallel threads, and the
+    workers run in parallel). Compare them between runs; they do not add up to the wall time.
+  - `compare REF RUN`: changed text characters, tables that differ and differing cells (padding ignored),
+    caption-only ("empty") tables, figure count, decoded formulas (`$$` blocks) and
+    `formula-not-decoded` placeholders. `--show N` prints sample differences.
 
 ## 6. Method
 
@@ -150,11 +177,25 @@ Useful facts:
 
 ### Phase B: Mac mini M6
 
-- [ ] Harness in `bench/hw_accel/` with per-stage timing and the output check.
-- [ ] CPU and MPS per-stage profile, OCR on (find the slow stage).
-- [ ] Formula model on MPS: allow `AcceleratorDevice.MPS` in the two lists in section 4 (local patch first);
-      check output equality and speed. If MPS fails or is slow, try MLX (convert CodeFormula with `mlx-vlm`
-      and register an MLX export).
+- [x] Harness in `bench/hw_accel/` with per-stage timing and the output check (`bench.py`, section 5).
+- [x] CPU and MPS per-stage profile, OCR on (find the slow stage). Results in section 8.
+- [ ] **Apple Vision hang (found 2026-12-15):** in `cpu-ocr` repeat 2, one worker blocked forever inside
+      Apple Vision text recognition (`VNRecognizeTextRequest` → `TextRecognition` → `semaphore_wait_trap`,
+      0 % CPU) on `2024_Bai_Electric_Vehicle_Auxiliary_Power_Module_Using_GaN_HEMTs`. The same paper passed
+      in 4 other runs, so the hang is intermittent. `document_timeout` cannot stop a blocked native call.
+      The library run needs a per-paper watchdog that kills and replaces the worker. Find out how often it
+      happens (for example 10 repeats with `--ocr mac`).
+- [ ] Find why the pilot `mps-accurate-ocr` gave 2.03 pages/s and the harness `mps-ocr` gives 6.82, with
+      the same output (12 of 2,490 table cells differ, from the newer code). Suspects: the pilot saved one
+      quantized PNG per figure (~700 figures), or the pilot run was a cold first run. Test: harness with PNG
+      saving, or the pilot runner on a warm system.
+- [ ] Formulas with `granite_docling` on MLX (`--device mps --formulas --formula-model granite_docling`):
+      speed, and quality against `codeformulav2` on the CPU (`cpu-ocr-formulas-5` reference in the pilot).
+- [ ] Formula model on MPS: allow `AcceleratorDevice.MPS` in `transformers_engine.py` ~l.197 (local patch
+      first); check output equality and speed. If MPS fails or is slow, try MLX (convert CodeFormulaV2 with
+      `mlx-vlm` and register an MLX export).
+- [ ] EasyOCR on MPS (`--device mps --ocr easyocr`): the same OCR engine as on Linux, for a direct
+      machine-to-machine comparison.
 - [ ] Neural Engine, layout: ONNX Runtime engine with `CoreMLExecutionProvider`
       (compute units `CPUAndNeuralEngine` vs `ALL`); needs `onnxruntime` with Core ML support and an ONNX
       export of the layout model.
@@ -162,13 +203,82 @@ Useful facts:
       conversion with `coremltools`.
 - [ ] OCR alternatives on the Mac, if OCR is the slow stage (OCR only table regions, or a different engine).
 
-### Phase C: Linux box with RTX 3060
+### Phase C: Linux box with RTX 3060 — **Linux handoff (do this next)**
 
-- [ ] Get access: SSH host/IP and user name; OS version; NVIDIA driver and CUDA version (`nvidia-smi`); VRAM.
-- [ ] Same environment (same Docling commit), copy the 40 papers.
-- [ ] CPU, CUDA; OCR with a Linux engine (EasyOCR on CUDA, RapidOCR, or Tesseract); formulas on CUDA
-      (supported natively).
-- [ ] ONNX Runtime CUDA provider for layout, if useful.
+The owner runs Claude Code on the Linux box itself. That session does not have the Mac's
+`CLAUDE.local.md`, so the rules are in section 9 of this file. Read sections 5, 6, 8 and 9 first.
+Run all commands from the repository root.
+
+- [ ] **C0. Get the code.** The branch must be on GitHub first: on the Mac, push `hw-accel-bench` to `origin`
+      (ask the owner). Then on Linux:
+
+      ```bash
+      git clone git@github.com:Rasoolpey/docling.git ~/docling && cd ~/docling
+      git switch hw-accel-bench
+      git remote add upstream git@github.com:docling-project/docling.git
+      git config --global user.name Rasoolpey   # and user.email, see section 9
+      ```
+
+      The Docling code must be the same as on the Mac: `git describe --tags` must start with `v2.159.0-`, and
+      `git diff 180f9de7 -- docling/` must be empty.
+- [ ] **C1. Record the machine:** `cat /etc/os-release`, `uname -r`, `nproc`, `free -g`, `df -h ~`,
+      `nvidia-smi` (driver, CUDA version, VRAM; the RTX 3060 has 12 GB, laptop models 6 GB). Write them in
+      section 8.
+- [ ] **C2. Dev environment.** Install `uv` (`curl -LsSf https://astral.sh/uv/install.sh | sh`), then
+      `make setup`. If `tesserocr` does not build, install the system libraries
+      (`sudo apt install tesseract-ocr libtesseract-dev libleptonica-dev pkg-config`) and run it again.
+      **Note:** on Linux x86_64 with Python 3.12, `uv.lock` resolves **PyTorch 2.13.0** (the Mac has 2.15.0).
+      Record it. Then check the GPU:
+
+      ```bash
+      .venv/bin/python -c "import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available(), torch.cuda.get_device_name(0))"
+      .venv/bin/python -c "import onnxruntime as o; print(o.__version__, o.get_available_providers())"   # expect CUDAExecutionProvider
+      ```
+
+      If `torch.cuda.is_available()` is `False`, compare the driver's CUDA version in `nvidia-smi` with
+      `torch.version.cuda`; the driver must support that CUDA version.
+- [ ] **C3. Test data.** On the Mac, `~/Documents/hw_bench_transfer.tar` (157 MB, sha256 starts `81d4bd68112d0e28`) has the 40 papers
+      (`papers/`), the Mac reference runs `out/cpu-ocr` and `out/mps-ocr`, and the pilot formula reference
+      `out/pilot-cpu-ocr-formulas-5`. Copy it to Linux (`scp`, `rsync`, or a USB drive), then:
+
+      ```bash
+      mkdir -p ~/hw_bench && tar -xf hw_bench_transfer.tar -C ~/hw_bench
+      mkdir -p bench/hw_accel/out && cp -r ~/hw_bench/out/* bench/hw_accel/out/
+      export HW_BENCH_PAPERS=~/hw_bench/papers
+      ls $HW_BENCH_PAPERS | wc -l   # 40
+      ```
+
+      Do not commit the papers or the outputs (`bench/hw_accel/out/` is git-ignored). After the copy, delete
+      the tar file on the Mac.
+- [ ] **C4. Smoke test:** `.venv/bin/python bench/hw_accel/bench.py run --name smoke --device cuda --ocr easyocr
+      --limit 3 --repeat 1 --verbose`, then delete `bench/hw_accel/out/smoke`. The first run downloads the
+      models (to `~/.cache/huggingface` and the EasyOCR / RapidOCR model folders).
+- [ ] **C5. Timed runs** (all 40 papers, 3 repeats, 3 workers × 4 threads unless stated). In a second
+      terminal, log the GPU: `nvidia-smi --query-gpu=timestamp,memory.used,utilization.gpu,power.draw
+      --format=csv -l 1 > bench/hw_accel/out/<run>.gpu.csv`.
+
+      | Run name | Options | Purpose |
+      | --- | --- | --- |
+      | `cpu-easyocr` | `--device cpu --ocr easyocr` | Linux CPU reference |
+      | `cuda-easyocr` | `--device cuda --ocr easyocr` | main GPU result |
+      | `cuda-rapidocr` | `--device cuda --ocr rapidocr` | second OCR engine (ONNX Runtime CUDA) |
+      | `cuda-noocr` | `--device cuda` | layout + tables only |
+      | `cuda-easyocr-w1`, `-w2`, `-w4`, `-w6` | best OCR run with `--workers 1/2/4/6` | best worker count; stop if VRAM is full |
+      | `cuda-easyocr-formulas-5` | `--device cuda --ocr easyocr --formulas --limit 5` | formulas on CUDA (`codeformulav2`) |
+      | `cuda-easyocr-granite-5` | same, plus `--formula-model granite_docling` | the formula model that runs on MLX on the Mac |
+
+      Optional: `cpu-tesseract` (`--device cpu --ocr tesseract`), if EasyOCR and RapidOCR lose tables.
+- [ ] **C6. Output checks** (`.venv/bin/python bench/hw_accel/bench.py compare REF RUN --show 5`):
+      - `compare cpu-easyocr cuda-easyocr`: the GPU must give the same output as the CPU (on the Mac, MPS
+        gave 0 differences).
+      - `compare cpu-ocr cuda-easyocr` and `compare cpu-ocr cuda-rapidocr` (`cpu-ocr` = Mac, Apple Vision):
+        OCR engine quality. **`empty_tables_run` must be 0 or near 0** (the Mac has 0 caption-only tables of
+        83). Read the sample table differences: are they OCR errors or only different spacing?
+      - `compare pilot-cpu-ocr-formulas-5 cuda-easyocr-formulas-5` and the same for `-granite-5`: formulas
+        decoded, `formula-not-decoded` placeholders, and the LaTeX differences.
+- [ ] **C7. Record** the `report` rows and the machine facts in section 8, the findings below it, and tick
+      these boxes. Commit with `git commit -s` on `hw-accel-bench`. Push only after the owner says yes. Then
+      continue on the Mac (`git pull`) or go to Phase D.
 
 ### Phase D: compare and decide
 
@@ -186,10 +296,30 @@ Useful facts:
 
 ## 8. Results
 
-| Machine | Device / engine | OCR | Formulas | Layout s/p | Table s/p | OCR s/p | Formula s/p | Total pages/s | Differs from CPU |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Mac M6 | — | — | — | — | — | — | — | — | — |
-| RTX 3060 | — | — | — | — | — | — | — | — | — |
+Harness `bench.py`, 40 papers / 338 pages, warm-up excluded, median of 3 repeats, TableFormer accurate.
+Stage columns are busy seconds per page summed over all workers (section 5). Peak RSS is the largest worker.
+
+| Machine | Run | Device | OCR | Formulas | Workers × threads | Pages/s (repeats) | Layout s/p | Table s/p | OCR s/p | Formula s/p | Peak RSS MB | GPU mem MB | Output vs CPU reference |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Mac M6 | `cpu-ocr` | CPU | Apple Vision | off | 3 × 4 | **4.11** (4.11; repeat 2 hung, see Phase B) | 0.394 | 0.251 | 0.233 | — | 5,265 | — | reference |
+| Mac M6 | `mps-ocr` | MPS | Apple Vision | off | 3 × 4 | **6.82** (7.16, 6.82, 6.64) | 0.131 | 0.152 | 0.227 | — | 4,344 | 2,325 | identical: 0 text chars, 0 of 83 tables, 0 of 703 figures |
+| RTX 3060 | `cpu-easyocr` | CPU | EasyOCR | off | 3 × 4 | — | — | — | — | — | — | — | Linux reference |
+| RTX 3060 | `cuda-easyocr` | CUDA | EasyOCR | off | 3 × 4 | — | — | — | — | — | — | — | — |
+| RTX 3060 | `cuda-rapidocr` | CUDA | RapidOCR | off | 3 × 4 | — | — | — | — | — | — | — | — |
+
+Mac M6 environment: macOS 27.2.1, Apple M6, 12 CPU cores, 34 GB, Python 3.12.16, PyTorch 2.15.0,
+Docling code `180f9de7` (`v2.159.0-4`). Linux environment: to be recorded (Phase C1).
+
+Findings (Mac, 2026-12-15):
+
+- **MPS is 1.66× faster than CPU with OCR on, and the output is identical.** Layout is 3.0× faster on MPS
+  (0.394 → 0.131 s/p), tables 1.65× faster (0.251 → 0.152 s/p). Apple Vision OCR has the same speed in both
+  runs (~0.23 s/p), because it does not use the PyTorch device.
+- **On MPS, OCR is now the largest stage** (0.227 of 0.420 busy s/p), then tables and layout. A faster OCR
+  alone gives at most ~2× more speed.
+- At 6.82 pages/s, 150,000 pages take ~6 h on the Mac (without formulas).
+- Apple Vision OCR can hang (Phase B). The library run needs a watchdog.
+- With OCR on, 0 of 83 tables are caption-only (without OCR: 52 of 83). This confirms the pilot.
 
 ## 9. Rules for this project
 
@@ -205,7 +335,8 @@ Useful facts:
 
 ## 10. Open questions
 
-- Linux box access details (section 7, Phase C).
-- On Linux there is no Apple Vision: which OCR engine gives similar table recovery?
+- On Linux there is no Apple Vision: which OCR engine gives similar table recovery? (Phase C6.)
+- How often does Apple Vision hang, and does it also hang with 1 worker? (Phase B.)
+- Why is the harness 3.4× faster than the pilot runner for the same OCR output? (Phase B.)
 - Does a Core ML (Neural Engine) conversion keep the output equal to the CPU result?
 - Is it worth decoding formulas for the whole library, or only on demand for retrieved pages?
