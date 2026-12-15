@@ -4,8 +4,8 @@ Working notes for a project in the `Rasoolpey/docling` fork. This file lives on 
 and is **not** for the upstream pull request. Upstream code changes go on their own branch (see
 "Upstream contribution").
 
-**Status (2026-12-15):** project defined, nothing measured in this repo yet. The baseline numbers below come
-from the CircuitIntelliggence pilot.
+**Status (2026-12-15):** Phase A done. The dev environment works, and the `mps-accurate` baseline from this
+fork matches the pilot (section 3). Next: Phase B harness. The Linux box access details are still open.
 
 ---
 
@@ -67,10 +67,21 @@ Findings:
 
 Unknown: which stage takes the time in the OCR run (layout, tables, or OCR). Measure this first (section 6).
 
+**Check from this fork (2026-12-15):** commit `180f9de7` (`v2.159.0-4`), the dev environment of section 7,
+the same runner and settings as `mps-accurate` (3 workers × 4 threads), 3 runs:
+
+- Speed: 8.67, 10.36, 10.40 pages/s. The first run in a new environment is slow (cold caches), so always do
+  a warm-up run. Median 10.36 pages/s, reference 9.90: a match.
+- Output: runs 1–3 are identical (only the gzip header of `document.json.gz` changes). MPS output is
+  deterministic run to run.
+- Against the reference run (PyPI 2.159.0): 147 of 160 text files are identical, 13 are ≥ 99.9 % similar:
+  one more `formula-not-decoded` region, figure crops 1 px smaller, one changed text run in a figure caption,
+  table column padding. These come from the code version, not from the device.
+
 ## 4. Docling stages and where the device is chosen
 
-Line numbers are from the installed Docling 2.159.0. **Check them again on this fork's `main`**, which can be
-newer.
+Line numbers checked on this fork at `180f9de7` (`v2.159.0-4`) on 2026-12-15: all are correct. Check them
+again after you merge a newer `upstream/main`.
 
 | Stage | Model / engine | Device support today | Neural Engine route |
 | --- | --- | --- | --- |
@@ -126,9 +137,16 @@ Useful facts:
       (`origin` = fork, `upstream` = docling-project).
 - [x] Branch `hw-accel-bench` for this README and the harness.
 - [x] Set the git identity on this Mac (needed for signed-off commits, section 9).
-- [ ] Create the dev environment: `make setup` (or `uv sync`), then confirm the installed version and the line
-      numbers in section 4.
-- [ ] Re-run one baseline setting from this fork to confirm it matches section 3.
+- [x] Create the dev environment: `make setup` (or `uv sync`), then confirm the installed version and the line
+      numbers in section 4. Result: `.venv` 2.4 GB, Python 3.12.16, `docling-slim` 2.159.0 (editable),
+      `docling-ibm-models` 4.0.5, `docling-core` 2.109.0, PyTorch 2.15.0 (MPS available), Transformers
+      5.22.2, ONNX Runtime 1.32.0 (providers: `CoreMLExecutionProvider`, `CPUExecutionProvider`), MLX 0.32.5,
+      `mlx-vlm` 0.8.2, `ocrmac` 1.0.1. `coremltools` is not installed.
+      **Note:** `make setup` installs only `docling-slim`. The pilot code calls
+      `importlib.metadata.version("docling")` and fails. Fix:
+      `uv pip install --no-deps ./packages/docling` (metadata only). `make setup` / `uv sync` removes it again.
+- [x] Re-run one baseline setting from this fork to confirm it matches section 3 (`mps-accurate`, see the
+      check at the end of section 3).
 
 ### Phase B: Mac mini M6
 
