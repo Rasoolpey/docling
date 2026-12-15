@@ -198,6 +198,7 @@ class TransformersVlmEngine(BaseVlmEngine, HuggingFaceModelDownloadMixin):
             AcceleratorDevice.CPU,
             AcceleratorDevice.CUDA,
             AcceleratorDevice.XPU,
+            AcceleratorDevice.MPS,  # hw-accel-bench: formulas on Apple silicon (bench/hw_accel/README.md)
         ]
         self.device = decide_device(
             self.options.device or self.accelerator_options.device,
