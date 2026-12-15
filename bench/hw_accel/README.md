@@ -5,7 +5,8 @@ and is **not** for the upstream pull request. Upstream code changes go on their 
 "Upstream contribution").
 
 **Status (2026-12-15):** Phase A done. Phase B partly done: the harness (`bench.py`) works, and the Mac
-CPU and MPS profiles with OCR are in section 8. **Next: the Linux box (Phase C). Start at "Linux handoff"
+CPU and MPS profiles with OCR are in section 8. Formulas on MPS work with a one-line patch (38× faster than
+CPU, section 8 "Formulas (Mac)"). **Next: the Linux box (Phase C). Start at "Linux handoff"
 in section 7.** The Mac formula and Neural Engine tests (Phase B) continue after that.
 
 ---
@@ -190,11 +191,14 @@ Useful facts:
       the same output (12 of 2,490 table cells differ, from the newer code). Suspects: the pilot saved one
       quantized PNG per figure (~700 figures), or the pilot run was a cold first run. Test: harness with PNG
       saving, or the pilot runner on a warm system.
-- [ ] Formulas with `granite_docling` on MLX (`--device mps --formulas --formula-model granite_docling`):
-      speed, and quality against `codeformulav2` on the CPU (`cpu-ocr-formulas-5` reference in the pilot).
-- [ ] Formula model on MPS: allow `AcceleratorDevice.MPS` in `transformers_engine.py` ~l.197 (local patch
-      first); check output equality and speed. If MPS fails or is slow, try MLX (convert CodeFormulaV2 with
-      `mlx-vlm` and register an MLX export).
+- [x] Formulas with `granite_docling` on MLX (`--device mps --formulas --formula-model granite_docling`):
+      2.47 pages/s, but 23 of 26 formulas differ from `codeformulav2`. Results in section 8, "Formulas (Mac)".
+- [x] Formula model on MPS: allow `AcceleratorDevice.MPS` in `transformers_engine.py` ~l.197 (local patch,
+      reverted after the test, not committed). **It works:** 3.08 pages/s, 23 of 26 formulas identical to the
+      CPU. Results in section 8, "Formulas (Mac)". This one-line change is the candidate for Phase E.
+- [ ] Formulas on MPS, the 3 differences: try `torch_dtype` float32 on MPS and on the CPU (the preset uses
+      bfloat16) and see if the outputs become equal. Also run all 40 papers with formulas on MPS (only 5
+      papers so far).
 - [ ] EasyOCR on MPS (`--device mps --ocr easyocr`): the same OCR engine as on Linux, for a direct
       machine-to-machine comparison.
 - [ ] Neural Engine, layout: ONNX Runtime engine with `CoreMLExecutionProvider`
@@ -360,6 +364,38 @@ Findings (Mac, 2026-12-15):
 - At 6.82 pages/s, 150,000 pages take ~6 h on the Mac (without formulas).
 - Apple Vision OCR can hang (Phase B). The library run needs a watchdog.
 - With OCR on, 0 of 83 tables are caption-only (without OCR: 52 of 83). This confirms the pilot.
+
+### Formulas (Mac, 2026-12-15)
+
+Harness, the first 5 papers (28 pages, 26 formulas; the same papers as the pilot `cpu-ocr-formulas-5`),
+Apple Vision OCR, TableFormer accurate, 3 workers × 4 threads. MPS runs: median of 3 repeats. CPU run: 1
+repeat (it takes 6 minutes). "Formula s/p" is the `doc_enrich` stage (busy time, summed over the workers).
+
+| Run | Device | Formula model / engine | Pages/s (repeats) | Formula s/p | Formulas that differ from CPU (of 26) | Tables / text vs CPU |
+| --- | --- | --- | --- | --- | --- | --- |
+| `cpu-ocr-cf2-5` | CPU | `codeformulav2` / Transformers | 0.081 (0.081) | 26.15 | reference (identical to the pilot run: 0 of 26 differ) | reference |
+| `mps-ocr-cf2-5` | MPS | `codeformulav2` / Transformers, **local patch** | **3.08** (3.08, 2.90, 3.12) | 0.446 | **3** | tables identical; 0.05 % text changed (formulas only) |
+| `mps-ocr-granite-5` | MPS | `granite_docling` / **MLX**, no patch | 2.47 (2.45, 2.47, 2.47) | 0.603 | 23 | tables identical; 0.75 % text changed (formulas only) |
+
+Findings:
+
+- **`codeformulav2` on MPS is 59× faster than on the CPU in the formula stage (26.15 → 0.446 s/p), and 38×
+  faster for the whole conversion (0.081 → 3.08 pages/s).** It needs only one change in Docling: add
+  `AcceleratorDevice.MPS` to `supported_devices` in `docling/models/inference_engines/vlm/transformers_engine.py`
+  (~l.197). Nothing else failed on MPS.
+- MPS differences (3 of 26): 1 real error (`\frac{\pi}{2}` → `\frac{\hbar{\ell}}{2}`, paper
+  `1997_Blaabjerg`), and 2 in "formulas" that are table text which layout labelled as formulas (wrong on the
+  CPU too). Probable cause: the preset runs the model in bfloat16, and bfloat16 math on MPS and on the CPU is
+  not bit-equal, so greedy decoding can take a different token. Tables, figures and all other text are
+  identical.
+- `granite_docling` on MLX: of the 26 formulas, 3 are identical, 8 are identical when the added equation
+  number (`\quad (5)`) is removed, ~6 have only layout differences (`\boldsymbol`, `array`, spacing), 2 show
+  bold vectors as `\pm b` (renders as "±b", wrong), and 3 include text from next to the formula. In a few
+  cases Granite is more correct than CodeFormulaV2 (`1 + s\tau/\Delta` vs `1 + s/1/\Delta`). So the quality
+  is similar, with different errors. It is slower than `codeformulav2` on MPS.
+- **For the library on the Mac, with formulas: ~3 pages/s → 150,000 pages in ~14 h** (MPS, `codeformulav2`,
+  patched). Without the patch, the best Mac route is `granite_docling` on MLX (~2.5 pages/s, ~17 h).
+- Start-up per worker: 13 s (`codeformulav2`), 23 s (`granite_docling`). GPU memory per worker ~3.0 GB.
 
 ## 9. Rules for this project
 
